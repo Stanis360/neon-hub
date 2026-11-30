@@ -135,6 +135,9 @@
                     <TabItem Header="▦  Deck">
                         <views:DeckView DataContext="{Binding Deck}" />
                     </TabItem>
+                    <TabItem Header="🔊  Mixer">
+                        <views:MixerView DataContext="{Binding Mixer}" />
+                    </TabItem>
                     <TabItem Header="▤  Statistik">
                         <views:StatsView DataContext="{Binding Stats}" />
                     </TabItem>

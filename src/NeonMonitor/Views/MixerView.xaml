@@ -1,0 +1,62 @@
+<UserControl x:Class="NeonMonitor.Views.MixerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:NeonMonitor.ViewModels"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance vm:MixerViewModel}"
+             d:DesignWidth="1100" d:DesignHeight="700">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Border Style="{StaticResource Card}" VerticalAlignment="Top" MaxWidth="900" HorizontalAlignment="Left">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,12">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource FlatButton}" Content="Aktualisieren" Command="{Binding RefreshCommand}" />
+                    <TextBlock Text="Lautstärke-Mixer" Style="{StaticResource CardTitle}" HorizontalAlignment="Left" />
+                </DockPanel>
+
+                <ItemsControl ItemsSource="{Binding Channels}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:MixerChannelViewModel}">
+                            <Border x:Name="Row" Background="{StaticResource InnerBrush}" CornerRadius="{StaticResource SmallCornerRadius}"
+                                    Padding="12,8" Margin="0,0,0,6" BorderThickness="1" BorderBrush="Transparent">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="210" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="56" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                               FontFamily="{StaticResource DisplayFont}" FontSize="14" Foreground="{StaticResource TextBrush}"
+                                               ToolTip="{Binding Name}" />
+                                    <Slider x:Name="Level" Grid.Column="1" Style="{StaticResource VolumeSlider}" Margin="8,0"
+                                            Value="{Binding Volume, Delay=60}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding VolumeText}" VerticalAlignment="Center" TextAlignment="Right"
+                                               FontFamily="{StaticResource DisplayFont}" FontSize="13" Foreground="{StaticResource TextDimBrush}" />
+                                    <Button Grid.Column="3" Style="{StaticResource FlatButton}" Content="{Binding MuteIcon}" Margin="10,0,0,0"
+                                            Width="40" Command="{Binding ToggleMuteCommand}" ToolTip="Stumm ein/aus" />
+                                </Grid>
+                            </Border>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsMaster}" Value="True">
+                                    <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Muted}" Value="True">
+                                    <Setter TargetName="Level" Property="Opacity" Value="0.4" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <TextBlock Text="Gerade spielt keine App Ton ab. Apps erscheinen hier, sobald sie Ton ausgeben (wie im Windows-Mixer)."
+                           Style="{StaticResource SmallText}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
+                           Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Style="{StaticResource SmallText}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"
+                           Text="„Gesamt“ ist das Standard-Ausgabegerät. Mehrere Fenster einer App (z. B. Browser, Discord) werden gemeinsam geregelt. Auf dem Handy gibt es denselben Mixer im Reiter „Mixer“ (wenn die Steuerung vom Handy erlaubt ist)." />
+            </StackPanel>
+        </Border>
+    </ScrollViewer>
+</UserControl>

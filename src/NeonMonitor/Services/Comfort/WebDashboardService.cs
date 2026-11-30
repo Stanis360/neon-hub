@@ -158,6 +158,31 @@ public sealed class WebDashboardService : IDisposable
                     Respond(ctx, 200, "application/json; charset=utf-8", JsonSerializer.Serialize(deck), noCache: true);
                     break;
 
+                case "/api/mixer":
+                    // Lautstärke je App – wie das Deck nur, wenn die Steuerung vom Handy erlaubt ist
+                    if (req.HttpMethod == "POST")
+                    {
+                        if (!_settings.DeckEnabled)
+                        {
+                            Respond(ctx, 403, "application/json; charset=utf-8", "{\"ok\":false}", noCache: true);
+                            break;
+                        }
+                        int? vol = int.TryParse(req.QueryString["vol"], out var v) ? v : null;
+                        bool? mute = req.QueryString["mute"] switch { "1" => true, "0" => false, _ => null };
+                        var done = (vol is not null || mute is not null) && Audio.AudioMixer.Set(req.QueryString["id"] ?? "", vol, mute);
+                        Respond(ctx, done ? 200 : 404, "application/json; charset=utf-8", JsonSerializer.Serialize(new { ok = done }), noCache: true);
+                        break;
+                    }
+                    var mixer = new
+                    {
+                        enabled = _settings.DeckEnabled,
+                        channels = _settings.DeckEnabled
+                            ? Audio.AudioMixer.GetChannels().Select(c => new { id = c.Id, name = c.Name, vol = c.Volume, muted = c.Muted, master = c.IsMaster })
+                            : null,
+                    };
+                    Respond(ctx, 200, "application/json; charset=utf-8", JsonSerializer.Serialize(mixer), noCache: true);
+                    break;
+
                 case "/api/action":
                     if (req.HttpMethod != "POST")
                     {

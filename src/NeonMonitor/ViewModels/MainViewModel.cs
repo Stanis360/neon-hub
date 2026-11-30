@@ -157,6 +157,9 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>Reiter „Statistik“.</summary>
     public StatsViewModel Stats { get; }
 
+    /// <summary>Lautstärke je App.</summary>
+    public MixerViewModel Mixer { get; } = new();
+
     /// <summary>Kurzinfo für das Symbol im Infobereich (max. 127 Zeichen).</summary>
     public string TrayText { get => _trayText; private set => SetProperty(ref _trayText, value); }
 

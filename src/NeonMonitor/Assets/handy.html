@@ -62,6 +62,16 @@
   .key.flash { filter:brightness(1.6); }
   .key.rec { animation:pulse 1.2s infinite; }
   @keyframes pulse { 50% { filter:brightness(1.5); } }
+  /* Mixer */
+  .mix { background:var(--panel); border-radius:var(--radius,14px); padding:10px 12px; margin-bottom:8px; }
+  .mix.master { border:1px solid var(--accent); }
+  .mix .mh { display:flex; justify-content:space-between; font-size:14px; margin-bottom:6px; }
+  .mix .mn { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .mix .mv { color:var(--dim); margin-left:8px; }
+  .mix .mr { display:flex; align-items:center; gap:10px; }
+  .mix .mute { background:var(--track); border:0; border-radius:10px; width:44px; height:38px; font-size:18px; flex:none; }
+  .mix input[type=range] { flex:1; accent-color:var(--accent); height:32px; }
+  .mix.muted input[type=range] { opacity:.4; } .mix.muted .mute { background:#5A2A30; }
+  @media (orientation:landscape) { #mixer { display:grid; grid-template-columns:1fr 1fr; gap:0 8px; } }
   .deckinfo { background:var(--panel); border-radius:14px; padding:14px; color:var(--dim); font-size:14px; margin-bottom:10px; }
   #toast { position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); transform:translateX(-50%);
            background:#2A3034; color:var(--text); padding:10px 16px; border-radius:10px; font-size:14px; opacity:0;
@@ -78,6 +88,13 @@
 <div class="tabs">
   <button id="tabValues" class="on" onclick="showTab('values')">Werte</button>
   <button id="tabDeck" onclick="showTab('deck')">Deck</button>
+  <button id="tabMixer" onclick="showTab('mixer')">Mixer</button>
+</div>
+
+<!-- ============ Mixer ============ -->
+<div id="pageMixer" class="hidden">
+  <div class="deckinfo hidden" id="mixerOff">Die Steuerung ist am PC ausgeschaltet.<br>NeonMonitor → Reiter „Deck“ → „Steuerung vom Handy erlauben“.</div>
+  <div id="mixer"></div>
 </div>
 
 <!-- ============ Deck ============ -->
@@ -203,11 +220,71 @@ async function tick() {
 function showTab(t) {
   document.getElementById('pageValues').classList.toggle('hidden', t !== 'values');
   document.getElementById('pageDeck').classList.toggle('hidden', t !== 'deck');
+  document.getElementById('pageMixer').classList.toggle('hidden', t !== 'mixer');
   document.getElementById('tabValues').classList.toggle('on', t === 'values');
   document.getElementById('tabDeck').classList.toggle('on', t === 'deck');
+  document.getElementById('tabMixer').classList.toggle('on', t === 'mixer');
   try { localStorage.setItem('tab', t); } catch (e) { }
   if (t === 'deck') loadDeck();
+  if (t === 'mixer') loadMixer();
 }
+
+// ---------------- Mixer ----------------
+// Regler, die gerade bewegt werden (oder vor kurzem bewegt wurden), überschreibt das Neuladen nicht
+const mixTouched = {};
+async function loadMixer() {
+  try {
+    const r = await fetch('api/mixer?k=' + encodeURIComponent(key), { cache: 'no-store' });
+    const d = await r.json();
+    document.getElementById('mixerOff').classList.toggle('hidden', d.enabled);
+    renderMixer(d.channels || []);
+  } catch (e) { /* nächster Versuch beim nächsten Takt */ }
+}
+function renderMixer(channels) {
+  const box = document.getElementById('mixer');
+  const ids = channels.map(c => c.id).join('|');
+  if (box.dataset.ids !== ids) {
+    // Neue/weggefallene Apps → Liste neu aufbauen
+    box.dataset.ids = ids;
+    box.innerHTML = channels.map(c =>
+      `<div class="mix${c.master ? ' master' : ''}" data-id="${esc(c.id)}">` +
+      `<div class="mh"><span class="mn">${esc(c.name)}</span><span class="mv"></span></div>` +
+      `<div class="mr"><button class="mute" aria-label="Stumm"></button>` +
+      `<input type="range" min="0" max="100" step="1" aria-label="${esc(c.name)}"></div></div>`).join('') ||
+      '<div class="deckinfo">Gerade spielt keine App Ton ab.</div>';
+  }
+  for (const c of channels) {
+    const row = box.querySelector(`.mix[data-id="${CSS.escape(c.id)}"]`);
+    if (!row) continue;
+    const busy = mixTouched[c.id] && Date.now() - mixTouched[c.id] < 1500;
+    if (!busy) { row.querySelector('input').value = c.vol; row.querySelector('.mv').textContent = c.vol + ' %'; }
+    row.classList.toggle('muted', c.muted);
+    row.querySelector('.mute').textContent = c.muted ? '🔇' : '🔊';
+  }
+}
+// Schieben: höchstens alle 120 ms an den PC senden, den letzten Wert immer
+const mixSend = {};
+function sendVolume(id, vol) {
+  const s = mixSend[id] || (mixSend[id] = { last: 0, timer: null });
+  const go = () => { s.last = Date.now(); s.timer = null; post(`api/mixer?k=${encodeURIComponent(key)}&id=${encodeURIComponent(id)}&vol=${vol}`); };
+  clearTimeout(s.timer);
+  if (Date.now() - s.last > 120) go(); else s.timer = setTimeout(go, 120);
+}
+function post(url) { fetch(url, { method: 'POST' }).catch(() => toast('Keine Verbindung zum PC', true)); }
+document.getElementById('mixer').addEventListener('input', ev => {
+  if (ev.target.type !== 'range') return;
+  const row = ev.target.closest('.mix'), id = row.dataset.id;
+  mixTouched[id] = Date.now();
+  row.querySelector('.mv').textContent = ev.target.value + ' %';
+  sendVolume(id, ev.target.value);
+});
+document.getElementById('mixer').addEventListener('click', ev => {
+  const btn = ev.target.closest('.mute'); if (!btn) return;
+  const row = btn.closest('.mix'), muted = !row.classList.contains('muted');
+  row.classList.toggle('muted', muted); btn.textContent = muted ? '🔇' : '🔊';
+  mixTouched[row.dataset.id] = Date.now();
+  post(`api/mixer?k=${encodeURIComponent(key)}&id=${encodeURIComponent(row.dataset.id)}&mute=${muted ? 1 : 0}`);
+});
 
 // ---------------- Deck ----------------
 let deckButtons = [], recording = null, deckLoaded = 0;
@@ -259,6 +336,7 @@ try { startTab = localStorage.getItem('tab') || 'values'; } catch (e) { }
 showTab(startTab);
 tick();
 setInterval(tick, 1000);
+setInterval(() => { if (!document.getElementById('pageMixer').classList.contains('hidden')) loadMixer(); }, 2000);
 </script>
 </body>
 </html>

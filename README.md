@@ -6,7 +6,7 @@ später FPS (per ETW, ohne Injection), Overlay, Aufzeichnung als CSV und Sitzung
 Gebaut mit **C# / .NET 10 / WPF**. Sensoren über **LibreHardwareMonitor**, ergänzt durch
 Windows-Leistungsindikatoren als Fallback.
 
-> Stand: **Version 1.7** – 14 Designs und 9 animierte Hintergründe neu; Live-Anzeige, FPS/Frametimes, Overlay, Aufzeichnung, Sitzungsvergleich, Kühlung mit
+> Stand: **Version 1.8** – Lautstärke-Mixer (PC und Handy) neu; 14 Designs und 9 animierte Hintergründe; Live-Anzeige, FPS/Frametimes, Overlay, Aufzeichnung, Sitzungsvergleich, Kühlung mit
 > Lüftersteuerung, Engpass-Analyse, Latenz, Ruckler-Analyse, Ping/Paketverlust, Handy-Ansicht, Bericht als Bild,
 > Langzeitverlauf, Infobereich, Autostart, automatische Updates.
 
@@ -219,6 +219,9 @@ Diagramm inkl. Hardware, z. B. zum Einfügen in Discord.
   **SSD-Zustand** (Lebensdauer, geschriebene Daten, Betriebsstunden).
 * **Handy-Ansicht** (Einstellungen): Werte live im Browser von Handy/Tablet, per QR-Code. Nur aus dem
   Heimnetz, nur mit zufälligem Schlüssel in der Adresse; Firewall-Regel nur für „Private“ Netzwerke.
+* **Lautstärke-Mixer** (Reiter „Mixer“, auf dem Handy oben „Mixer“): ein Schieber und Stumm-Knopf für die
+  Gesamtlautstärke und jede App, die gerade Ton abspielt (Spiele, Discord, Spotify, Browser, Systemklänge) – über
+  alle Ausgabegeräte, mehrere Prozesse einer App gemeinsam. Auf dem Handy nur, wenn die Steuerung erlaubt ist.
 * **Handy-Deck** (Reiter „Deck“, auf dem Handy oben „Deck“): große Knöpfe wie bei einem Stream Deck.
   Aktionen: **Tastenkürzel** (z. B. Discord stumm, Screenshot, Adrenalin – Kombination einfach im Feld drücken),
   **Programm/Datei** starten (mit normalen Rechten, nicht als Admin), **Webseite** öffnen,
@@ -277,6 +280,7 @@ NeonMonitor/
    │  │  ├─ SessionStore.cs               # Sitzungen auflisten, einlesen, umbenennen, löschen
    │  │  ├─ SessionSummary.cs             # Inhalt der .json-Zusammenfassung
    │  │  └─ GameNames.cs                  # Exe-Name → Spielname
+   │  ├─ Audio/                         # Lautstärke je App (Windows Core Audio)
    │  ├─ Deck/                          # Handy-Deck: Knöpfe, Tastenkürzel, SendInput, Ausführung
    │  ├─ Comfort/
    │  │  ├─ PlaytimeService.cs            # Spielzeit pro Spiel
