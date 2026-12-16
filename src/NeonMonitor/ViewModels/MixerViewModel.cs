@@ -76,6 +76,7 @@ public sealed class MixerViewModel : ObservableObject
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
     private bool _refreshing;
     private bool _isEmpty;
+    private string _diagnostics = "";
 
     public MixerViewModel()
     {
@@ -88,6 +89,9 @@ public sealed class MixerViewModel : ObservableObject
 
     /// <summary>Keine App spielt gerade Ton ab.</summary>
     public bool IsEmpty { get => _isEmpty; private set => SetProperty(ref _isEmpty, value); }
+
+    /// <summary>Warum keine App erscheint (Geräte, Sitzungen, Fehler) – nur sichtbar, wenn der Mixer leer ist.</summary>
+    public string Diagnostics { get => _diagnostics; private set => SetProperty(ref _diagnostics, value); }
 
     /// <summary>Von der Ansicht gesetzt: nur abfragen, solange der Reiter zu sehen ist.</summary>
     public bool IsActive
@@ -121,6 +125,7 @@ public sealed class MixerViewModel : ObservableObject
                 }
             }
             IsEmpty = Channels.Count(c => !c.IsMaster) == 0;
+            Diagnostics = IsEmpty ? AudioMixer.Diagnostics : "";
         }
         finally { _refreshing = false; }
     }

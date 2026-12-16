@@ -6,7 +6,7 @@ später FPS (per ETW, ohne Injection), Overlay, Aufzeichnung als CSV und Sitzung
 Gebaut mit **C# / .NET 10 / WPF**. Sensoren über **LibreHardwareMonitor**, ergänzt durch
 Windows-Leistungsindikatoren als Fallback.
 
-> Stand: **Version 1.8** – Lautstärke-Mixer (PC und Handy) neu; 14 Designs und 9 animierte Hintergründe; Live-Anzeige, FPS/Frametimes, Overlay, Aufzeichnung, Sitzungsvergleich, Kühlung mit
+> Stand: **Version 1.8.1** – Lautstärke-Mixer (PC und Handy), 1.8.1 zeigt Apps zuverlässiger an; 14 Designs und 9 animierte Hintergründe; Live-Anzeige, FPS/Frametimes, Overlay, Aufzeichnung, Sitzungsvergleich, Kühlung mit
 > Lüftersteuerung, Engpass-Analyse, Latenz, Ruckler-Analyse, Ping/Paketverlust, Handy-Ansicht, Bericht als Bild,
 > Langzeitverlauf, Infobereich, Autostart, automatische Updates.
 
@@ -222,6 +222,8 @@ Diagramm inkl. Hardware, z. B. zum Einfügen in Discord.
 * **Lautstärke-Mixer** (Reiter „Mixer“, auf dem Handy oben „Mixer“): ein Schieber und Stumm-Knopf für die
   Gesamtlautstärke und jede App, die gerade Ton abspielt (Spiele, Discord, Spotify, Browser, Systemklänge) – über
   alle Ausgabegeräte, mehrere Prozesse einer App gemeinsam. Auf dem Handy nur, wenn die Steuerung erlaubt ist.
+  Erscheint keine App, steht unter den Reglern eine kurze **Diagnose** (Geräte, Sitzungen, Fehlercode) – dieselbe
+  Zeile landet als „Mixer lesen: …“ im Log.
 * **Handy-Deck** (Reiter „Deck“, auf dem Handy oben „Deck“): große Knöpfe wie bei einem Stream Deck.
   Aktionen: **Tastenkürzel** (z. B. Discord stumm, Screenshot, Adrenalin – Kombination einfach im Feld drücken),
   **Programm/Datei** starten (mit normalen Rechten, nicht als Admin), **Webseite** öffnen,
