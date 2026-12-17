@@ -45,7 +45,7 @@ public static class AudioMixer
 
     /// <summary>
     /// Führt die Core-Audio-Aufrufe auf einem eigenen STA-Thread aus – so wie der Windows-Lautstärkemixer.
-    /// Auf Threads aus dem Threadpool (MTA) lieferten die Sitzungen bei manchen PCs keinen Lautstärkeregler.
+    /// Hält außerdem PC-Ansicht, Handy und Schieber auseinander (immer nur ein Aufruf gleichzeitig).
     /// </summary>
     private static T? OnAudioThread<T>(Func<T> work)
     {
@@ -270,8 +270,7 @@ public static class AudioMixer
 
     /// <summary>
     /// Eine Sitzung: Zustand prüfen, App bestimmen, Lautstärke an <paramref name="action"/> geben.
-    /// Alles über rohe Zeiger: Die .NET-Wrapper fragen über die Objekt-Identität (IUnknown) nach, und dort fehlt bei
-    /// manchen PCs der Lautstärkeregler (E_NOINTERFACE), obwohl die Sitzung selbst ihn hat.
+    /// Die Sitzung läuft über rohe Zeiger (ohne .NET-Wrapper); schlägt QueryInterface fehl, steht der HRESULT in der Diagnose.
     /// </summary>
     private static bool Session(IAudioSessionEnumerator sessions, int index, Stats stats, Func<string, string, SessionVolume, bool> action)
     {
@@ -303,7 +302,7 @@ public static class AudioMixer
         }
     }
 
-    private static readonly Guid IidSimpleAudioVolume = new("87CE5498-68D6-44E5-9215-6F7E2F5AFB75");
+    private static readonly Guid IidSimpleAudioVolume = new("87CE5498-68D6-44E5-9215-6DA47EF883D8"); // audioclient.h
     private static readonly Guid IidAudioSessionControl2 = new("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D");
 
     /// <summary>QueryInterface auf einem rohen Zeiger; Ergebnis mit <see cref="Marshal.Release"/> freigeben (0 bei Fehler).</summary>
