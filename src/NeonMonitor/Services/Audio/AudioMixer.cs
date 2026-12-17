@@ -268,46 +268,53 @@ public static class AudioMixer
         }
     }
 
-    /// <summary>Eine Sitzung: Zustand prüfen, App bestimmen, Lautstärke an <paramref name="action"/> geben.</summary>
+    /// <summary>
+    /// Eine Sitzung: Zustand prüfen, App bestimmen, Lautstärke an <paramref name="action"/> geben.
+    /// Alles über rohe Zeiger: Die .NET-Wrapper fragen über die Objekt-Identität (IUnknown) nach, und dort fehlt bei
+    /// manchen PCs der Lautstärkeregler (E_NOINTERFACE), obwohl die Sitzung selbst ihn hat.
+    /// </summary>
     private static bool Session(IAudioSessionEnumerator sessions, int index, Stats stats, Func<string, string, SessionVolume, bool> action)
     {
-        var hr = sessions.GetSession(index, out var s);
-        if (hr != 0 || s is null) { stats.Skip($"GetSession 0x{hr:X8}"); return false; }
+        var hr = sessions.GetSession(index, out var raw);
+        if (hr != 0 || raw == IntPtr.Zero) { stats.Skip($"GetSession 0x{hr:X8}"); return false; }
+        var control2 = IntPtr.Zero;
+        var volume = IntPtr.Zero;
         try
         {
             stats.Sessions++;
-            if (s is not IAudioSessionControl2 control) { stats.Skip("Sitzung ohne IAudioSessionControl2"); return false; }
-            if (control.GetState(out var state) == 0 && state == 2) { stats.Expired++; return false; } // AudioSessionStateExpired
-            // Lautstärkeregler direkt per QueryInterface holen (der .NET-Cast scheiterte auf manchen PCs)
-            var volume = QueryVolume(s, out var qi);
-            if (volume == IntPtr.Zero) { stats.Skip($"Sitzung ohne Lautstärkeregler 0x{qi:X8}"); return false; }
-            try
+            var session = new SessionControl(raw);
+            if (session.GetState(out var state) == 0 && state == 2) { stats.Expired++; return false; } // AudioSessionStateExpired
+            control2 = Query(raw, IidAudioSessionControl2, out var hrControl);
+            volume = Query(raw, IidSimpleAudioVolume, out var hrVolume);
+            if (volume == IntPtr.Zero && control2 != IntPtr.Zero) volume = Query(control2, IidSimpleAudioVolume, out _);
+            if (volume == IntPtr.Zero)
             {
-                var (key, name) = Identify(control);
-                return action(key, name, new SessionVolume(volume));
+                stats.Skip($"Sitzung ohne Lautstärkeregler 0x{hrVolume:X8} (Control2 0x{hrControl:X8})");
+                return false;
             }
-            finally { Marshal.Release(volume); }
+            var (key, name) = control2 != IntPtr.Zero ? Identify(new SessionControl(control2)) : ("pid0", "Unbekannte App");
+            return action(key, name, new SessionVolume(volume));
         }
-        finally { Release(s); }
+        finally
+        {
+            if (volume != IntPtr.Zero) Marshal.Release(volume);
+            if (control2 != IntPtr.Zero) Marshal.Release(control2);
+            Marshal.Release(raw);
+        }
     }
 
     private static readonly Guid IidSimpleAudioVolume = new("87CE5498-68D6-44E5-9215-6F7E2F5AFB75");
+    private static readonly Guid IidAudioSessionControl2 = new("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D");
 
-    /// <summary>ISimpleAudioVolume der Sitzung (muss mit <see cref="Marshal.Release"/> freigegeben werden) oder 0.</summary>
-    private static IntPtr QueryVolume(object session, out int hr)
+    /// <summary>QueryInterface auf einem rohen Zeiger; Ergebnis mit <see cref="Marshal.Release"/> freigeben (0 bei Fehler).</summary>
+    private static IntPtr Query(IntPtr unknown, Guid iid, out int hr)
     {
-        var unknown = Marshal.GetIUnknownForObject(session);
-        try
-        {
-            var iid = IidSimpleAudioVolume;
-            hr = Marshal.QueryInterface(unknown, in iid, out var volume);
-            return hr == 0 ? volume : IntPtr.Zero;
-        }
-        finally { Marshal.Release(unknown); }
+        hr = Marshal.QueryInterface(unknown, in iid, out var result);
+        return hr == 0 ? result : IntPtr.Zero;
     }
 
     /// <summary>App-Schlüssel (Exe-Name klein) und lesbarer Name, z. B. „discord“ → „Discord“.</summary>
-    private static (string Key, string Name) Identify(IAudioSessionControl2 control)
+    private static (string Key, string Name) Identify(SessionControl control)
     {
         if (control.IsSystemSoundsSession() == 0) return (SystemId, "Systemklänge");
         if (control.GetProcessId(out var pid) < 0 || pid == 0) return ("pid0", "Unbekannte App");
@@ -393,28 +400,40 @@ public static class AudioMixer
     private interface IAudioSessionEnumerator
     {
         [PreserveSig] int GetCount(out int count);
-        // Als IUnknown holen und per Cast (QueryInterface) zu IAudioSessionControl2/ISimpleAudioVolume wechseln
-        [PreserveSig] int GetSession(int index, [MarshalAs(UnmanagedType.IUnknown)] out object? session);
+        // Roher IAudioSessionControl-Zeiger (siehe Session): selbst freigeben
+        [PreserveSig] int GetSession(int index, out IntPtr session);
     }
 
-    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IAudioSessionControl2
+    /// <summary>
+    /// IAudioSessionControl / IAudioSessionControl2 (audiopolicy.h) über den rohen Zeiger. vtable: IUnknown (0–2),
+    /// IAudioSessionControl: GetState 3 … UnregisterAudioSessionNotification 11,
+    /// IAudioSessionControl2: GetSessionIdentifier 12, GetSessionInstanceIdentifier 13, GetProcessId 14, IsSystemSoundsSession 15.
+    /// GetProcessId und IsSystemSoundsSession nur auf einem IAudioSessionControl2-Zeiger aufrufen.
+    /// </summary>
+    private readonly unsafe struct SessionControl
     {
-        // IAudioSessionControl
-        [PreserveSig] int GetState(out int state);
-        [PreserveSig] int GetDisplayName(out IntPtr name);
-        [PreserveSig] int SetDisplayName([MarshalAs(UnmanagedType.LPWStr)] string name, ref Guid context);
-        [PreserveSig] int GetIconPath(out IntPtr path);
-        [PreserveSig] int SetIconPath([MarshalAs(UnmanagedType.LPWStr)] string path, ref Guid context);
-        [PreserveSig] int GetGroupingParam(out Guid group);
-        [PreserveSig] int SetGroupingParam(ref Guid group, ref Guid context);
-        [PreserveSig] int RegisterAudioSessionNotification(IntPtr events);
-        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr events);
-        // IAudioSessionControl2
-        [PreserveSig] int GetSessionIdentifier(out IntPtr id);
-        [PreserveSig] int GetSessionInstanceIdentifier(out IntPtr id);
-        [PreserveSig] int GetProcessId(out uint pid);
-        [PreserveSig] int IsSystemSoundsSession(); // S_OK (0) = Systemklänge
+        private readonly IntPtr _p;
+        public SessionControl(IntPtr p) => _p = p;
+
+        private void* Slot(int i) => (*(void***)_p)[i];
+
+        public int GetState(out int state)
+        {
+            int s;
+            var hr = ((delegate* unmanaged<IntPtr, int*, int>)Slot(3))(_p, &s);
+            state = s;
+            return hr;
+        }
+
+        public int GetProcessId(out uint pid)
+        {
+            uint p;
+            var hr = ((delegate* unmanaged<IntPtr, uint*, int>)Slot(14))(_p, &p);
+            pid = p;
+            return hr;
+        }
+
+        public int IsSystemSoundsSession() => ((delegate* unmanaged<IntPtr, int>)Slot(15))(_p);
     }
 
     /// <summary>
