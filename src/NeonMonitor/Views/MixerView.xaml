@@ -54,6 +54,9 @@
                 <TextBlock Text="Gerade spielt keine App Ton ab. Apps erscheinen hier, sobald sie Ton ausgeben (wie im Windows-Mixer)."
                            Style="{StaticResource SmallText}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"
                            Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}" />
+                <TextBlock Text="{Binding Diagnostics, StringFormat='Diagnose: {0}'}" Style="{StaticResource SmallText}" FontSize="11"
+                           TextWrapping="Wrap" Margin="0,4,0,0" Opacity="0.8"
+                           Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}" />
                 <TextBlock Style="{StaticResource SmallText}" FontSize="12" TextWrapping="Wrap" Margin="0,10,0,0"
                            Text="„Gesamt“ ist das Standard-Ausgabegerät. Mehrere Fenster einer App (z. B. Browser, Discord) werden gemeinsam geregelt. Auf dem Handy gibt es denselben Mixer im Reiter „Mixer“ (wenn die Steuerung vom Handy erlaubt ist)." />
             </StackPanel>

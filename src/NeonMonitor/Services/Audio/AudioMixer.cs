@@ -15,52 +15,72 @@ public sealed record AudioChannel(string Id, string Name, int Volume, bool Muted
 /// zusammengefasst und gemeinsam gestellt. Jeder Aufruf fragt Windows neu ab; das ist schnell genug für
 /// Abfragen im Sekundentakt und hält keine Geräte fest (z. B. wenn das Headset abgezogen wird).
 /// </para>
+/// <para>
+/// Jedes Gerät und jede Sitzung wird einzeln abgesichert: Ein Fehler bei einer App blendet nicht mehr alle anderen
+/// aus. Was übersprungen wurde und warum, steht in <see cref="Diagnostics"/> (wird im Mixer angezeigt, wenn keine
+/// App erscheint) und einmal im Log.
+/// </para>
 /// </summary>
 public static class AudioMixer
 {
     public const string MasterId = "master";
     public const string SystemId = "system";
 
+    // PC-Ansicht, Handy und Schieber fragen aus verschiedenen Threads ab. Die COM-Wrapper werden je Objekt geteilt –
+    // ohne Sperre könnte ein Aufruf einen Wrapper freigeben, den ein anderer gerade benutzt.
+    private static readonly object Gate = new();
     private static readonly Dictionary<uint, (string Key, string Name)> NameCache = new();
     private static Guid _context = Guid.NewGuid(); // eigene Kennung für Änderungen (Windows meldet sie an andere Programme)
+    private static string _lastLogged = "";
+
+    /// <summary>Kurzer Bericht der letzten Abfrage (Geräte, Sitzungen, Übersprungenes, Fehler) – leer, solange alles passt.</summary>
+    public static string Diagnostics { get; private set; } = "";
 
     /// <summary>Alle Regler: zuerst die Gesamtlautstärke, dann die Apps (alphabetisch), zuletzt die Systemklänge.</summary>
     public static List<AudioChannel> GetChannels()
     {
         var result = new List<AudioChannel>();
         if (!OperatingSystem.IsWindows()) return result;
-        try
+        var stats = new Stats();
+        lock (Gate)
         {
-            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            IMMDeviceEnumerator? enumerator = null;
             try
             {
-                if (MasterVolume(enumerator) is { } master)
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+                try
                 {
-                    master.GetMasterVolumeLevelScalar(out var level);
-                    master.GetMute(out var muted);
-                    result.Add(new AudioChannel(MasterId, "Gesamt", ToPercent(level), muted, true));
-                    Marshal.ReleaseComObject(master);
+                    if (MasterVolume(enumerator) is { } master)
+                    {
+                        try
+                        {
+                            master.GetMasterVolumeLevelScalar(out var level);
+                            master.GetMute(out var muted);
+                            result.Add(new AudioChannel(MasterId, "Gesamt", ToPercent(level), muted, true));
+                        }
+                        finally { Release(master); }
+                    }
                 }
+                catch (Exception ex) { stats.Fail("Gesamt", ex); }
 
                 var apps = new Dictionary<string, (string Name, List<float> Levels, bool AllMuted)>();
-                ForEachSession(enumerator, (key, name, volume) =>
+                ForEachSession(enumerator, stats, (key, name, volume) =>
                 {
-                    volume.GetMasterVolume(out var level);
-                    volume.GetMute(out var muted);
+                    Check(volume.GetMasterVolume(out var level), "GetMasterVolume");
+                    Check(volume.GetMute(out var muted), "GetMute");
                     if (!apps.TryGetValue(key, out var entry)) entry = (name, new List<float>(), true);
                     entry.Levels.Add(level);
                     apps[key] = (entry.Name, entry.Levels, entry.AllMuted && muted);
                     return false;
                 });
+                stats.Apps = apps.Count;
                 result.AddRange(apps
                     .OrderBy(a => a.Key == SystemId ? 1 : 0).ThenBy(a => a.Value.Name, StringComparer.CurrentCultureIgnoreCase)
                     .Select(a => new AudioChannel(a.Key, a.Value.Name, ToPercent(a.Value.Levels.Max()), a.Value.AllMuted, false)));
             }
-            finally { Marshal.ReleaseComObject(enumerator); }
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"Mixer lesen: {ex.Message}");
+            catch (Exception ex) { stats.Fail("Mixer", ex); }
+            finally { Release(enumerator); }
+            Report(stats);
         }
         return result;
     }
@@ -70,47 +90,91 @@ public static class AudioMixer
     {
         if (!OperatingSystem.IsWindows()) return false;
         var level = volume is { } v ? Math.Clamp(v, 0, 100) / 100f : (float?)null;
-        try
+        lock (Gate)
         {
-            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+            IMMDeviceEnumerator? enumerator = null;
             try
             {
+                enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
                 if (id == MasterId)
                 {
                     if (MasterVolume(enumerator) is not { } master) return false;
-                    if (level is { } l) master.SetMasterVolumeLevelScalar(l, ref _context);
-                    if (mute is { } m) master.SetMute(m, ref _context);
-                    Marshal.ReleaseComObject(master);
-                    return true;
+                    try
+                    {
+                        if (level is { } l) Check(master.SetMasterVolumeLevelScalar(l, ref _context), "SetMasterVolumeLevelScalar");
+                        if (mute is { } m) Check(master.SetMute(m, ref _context), "SetMute");
+                        return true;
+                    }
+                    finally { Release(master); }
                 }
 
                 var found = false;
-                ForEachSession(enumerator, (key, _, vol) =>
+                ForEachSession(enumerator, new Stats(), (key, _, vol) =>
                 {
                     if (key != id) return false;
-                    if (level is { } l) vol.SetMasterVolume(l, ref _context);
-                    if (mute is { } m) vol.SetMute(m, ref _context);
+                    if (level is { } l) Check(vol.SetMasterVolume(l, ref _context), "SetMasterVolume");
+                    if (mute is { } m) Check(vol.SetMute(m, ref _context), "SetMute");
                     found = true;
                     return false; // weiter: alle Prozesse der App
                 });
                 return found;
             }
-            finally { Marshal.ReleaseComObject(enumerator); }
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"Mixer „{id}“ setzen: {ex.Message}");
-            return false;
+            catch (Exception ex)
+            {
+                Log.Warn($"Mixer „{id}“ setzen: {Describe(ex)}");
+                return false;
+            }
+            finally { Release(enumerator); }
         }
     }
 
     private static int ToPercent(float level) => (int)Math.Round(Math.Clamp(level, 0, 1) * 100);
+
+    // ---------------- Bericht ----------------
+
+    /// <summary>Was eine Abfrage gefunden und übersprungen hat.</summary>
+    private sealed class Stats
+    {
+        public int Devices, Sessions, Expired, Apps;
+        public readonly List<string> Problems = new();
+
+        public void Skip(string what)
+        {
+            if (Problems.Count < 4 && !Problems.Contains(what)) Problems.Add(what);
+        }
+
+        public void Fail(string where, Exception ex) => Skip($"{where}: {Describe(ex)}");
+    }
+
+    private static string Describe(Exception ex) => $"{ex.GetType().Name} 0x{ex.HResult:X8} – {ex.Message}";
+
+    private static void Check(int hr, string call)
+    {
+        if (hr < 0) throw new COMException($"{call} fehlgeschlagen", hr);
+    }
+
+    private static void Report(Stats stats)
+    {
+        var text = stats.Problems.Count == 0 && stats.Apps > 0
+            ? ""
+            : $"Geräte: {stats.Devices} · Sitzungen: {stats.Sessions} (abgelaufen: {stats.Expired}) · Apps: {stats.Apps}"
+              + (stats.Problems.Count > 0 ? " · " + string.Join(" · ", stats.Problems) : "");
+        Diagnostics = text;
+        if (stats.Problems.Count > 0 && text != _lastLogged) Log.Warn($"Mixer lesen: {text}");
+        _lastLogged = stats.Problems.Count > 0 ? text : "";
+    }
 
     // ---------------- Geräte und Sitzungen ----------------
 
     private const int ERender = 0, EMultimedia = 1, DeviceStateActive = 1, ClsCtxAll = 23;
     private static readonly Guid IidAudioEndpointVolume = new("5CDF2C82-841E-4546-9722-0CF74078229A");
     private static readonly Guid IidAudioSessionManager2 = new("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
+
+    private static void Release(object? com)
+    {
+        if (com is not null && Marshal.IsComObject(com))
+            try { Marshal.ReleaseComObject(com); } catch { /* schon freigegeben */ }
+    }
 
     private static IAudioEndpointVolume? MasterVolume(IMMDeviceEnumerator enumerator)
     {
@@ -120,68 +184,94 @@ public static class AudioMixer
             var iid = IidAudioEndpointVolume;
             return device.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out var obj) == 0 ? obj as IAudioEndpointVolume : null;
         }
-        finally { Marshal.ReleaseComObject(device); }
+        finally { Release(device); }
     }
 
     /// <summary>
     /// Ruft <paramref name="action"/> für jede laufende Audio-Sitzung aller aktiven Ausgabegeräte auf
-    /// (App-Schlüssel, Anzeigename, Lautstärke-Schnittstelle). Abgelaufene Sitzungen werden übersprungen.
+    /// (App-Schlüssel, Anzeigename, Lautstärke-Schnittstelle). Abgelaufene Sitzungen werden übersprungen,
+    /// Fehler bei einem Gerät oder einer Sitzung in <paramref name="stats"/> vermerkt – die übrigen laufen weiter.
     /// </summary>
-    private static void ForEachSession(IMMDeviceEnumerator enumerator, Func<string, string, ISimpleAudioVolume, bool> action)
+    private static void ForEachSession(IMMDeviceEnumerator enumerator, Stats stats, Func<string, string, ISimpleAudioVolume, bool> action)
     {
-        if (enumerator.EnumAudioEndpoints(ERender, DeviceStateActive, out var devices) != 0 || devices is null) return;
+        var hr = enumerator.EnumAudioEndpoints(ERender, DeviceStateActive, out var devices);
+        if (hr != 0 || devices is null) { stats.Skip($"EnumAudioEndpoints 0x{hr:X8}"); return; }
         try
         {
-            devices.GetCount(out var count);
+            Check(devices.GetCount(out var count), "Geräte zählen");
+            stats.Devices = (int)count;
             for (uint d = 0; d < count; d++)
             {
-                if (devices.Item(d, out var device) != 0 || device is null) continue;
                 try
                 {
-                    var iid = IidAudioSessionManager2;
-                    if (device.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out var obj) != 0 || obj is not IAudioSessionManager2 manager) continue;
-                    try
-                    {
-                        if (manager.GetSessionEnumerator(out var sessions) != 0 || sessions is null) continue;
-                        try
-                        {
-                            sessions.GetCount(out var n);
-                            for (var i = 0; i < n; i++)
-                            {
-                                if (sessions.GetSession(i, out var s) != 0 || s is not IAudioSessionControl2 control) continue;
-                                try
-                                {
-                                    control.GetState(out var state);
-                                    if (state == 2) continue; // AudioSessionStateExpired
-                                    var (key, name) = Identify(control);
-                                    if (control is ISimpleAudioVolume volume && action(key, name, volume)) return;
-                                }
-                                finally { Marshal.ReleaseComObject(control); }
-                            }
-                        }
-                        finally { Marshal.ReleaseComObject(sessions); }
-                    }
-                    finally { Marshal.ReleaseComObject(manager); }
+                    if (DeviceSessions(devices, d, stats, action)) return;
                 }
-                finally { Marshal.ReleaseComObject(device); }
+                catch (Exception ex) { stats.Fail($"Gerät {d + 1}", ex); }
             }
         }
-        finally { Marshal.ReleaseComObject(devices); }
+        finally { Release(devices); }
+    }
+
+    /// <summary>Alle Sitzungen eines Geräts. true = <paramref name="action"/> wollte abbrechen.</summary>
+    private static bool DeviceSessions(IMMDeviceCollection devices, uint index, Stats stats, Func<string, string, ISimpleAudioVolume, bool> action)
+    {
+        var hr = devices.Item(index, out var device);
+        if (hr != 0 || device is null) { stats.Skip($"Gerät {index + 1}: Item 0x{hr:X8}"); return false; }
+        object? obj = null;
+        IAudioSessionEnumerator? sessions = null;
+        try
+        {
+            var iid = IidAudioSessionManager2;
+            hr = device.Activate(ref iid, ClsCtxAll, IntPtr.Zero, out obj);
+            if (hr != 0 || obj is not IAudioSessionManager2 manager) { stats.Skip($"Gerät {index + 1}: SessionManager 0x{hr:X8}"); return false; }
+            hr = manager.GetSessionEnumerator(out sessions);
+            if (hr != 0 || sessions is null) { stats.Skip($"Gerät {index + 1}: SessionEnumerator 0x{hr:X8}"); return false; }
+            Check(sessions.GetCount(out var n), "Sitzungen zählen");
+            for (var i = 0; i < n; i++)
+            {
+                try
+                {
+                    if (Session(sessions, i, stats, action)) return true;
+                }
+                catch (Exception ex) { stats.Fail($"Sitzung {i + 1}", ex); }
+            }
+            return false;
+        }
+        finally
+        {
+            Release(sessions);
+            Release(obj);
+            Release(device);
+        }
+    }
+
+    /// <summary>Eine Sitzung: Zustand prüfen, App bestimmen, Lautstärke an <paramref name="action"/> geben.</summary>
+    private static bool Session(IAudioSessionEnumerator sessions, int index, Stats stats, Func<string, string, ISimpleAudioVolume, bool> action)
+    {
+        var hr = sessions.GetSession(index, out var s);
+        if (hr != 0 || s is null) { stats.Skip($"GetSession 0x{hr:X8}"); return false; }
+        try
+        {
+            stats.Sessions++;
+            if (s is not IAudioSessionControl2 control) { stats.Skip("Sitzung ohne IAudioSessionControl2"); return false; }
+            if (control.GetState(out var state) == 0 && state == 2) { stats.Expired++; return false; } // AudioSessionStateExpired
+            if (s is not ISimpleAudioVolume volume) { stats.Skip("Sitzung ohne ISimpleAudioVolume"); return false; }
+            var (key, name) = Identify(control);
+            return action(key, name, volume);
+        }
+        finally { Release(s); }
     }
 
     /// <summary>App-Schlüssel (Exe-Name klein) und lesbarer Name, z. B. „discord“ → „Discord“.</summary>
     private static (string Key, string Name) Identify(IAudioSessionControl2 control)
     {
         if (control.IsSystemSoundsSession() == 0) return (SystemId, "Systemklänge");
-        control.GetProcessId(out var pid);
-        lock (NameCache)
-        {
-            if (NameCache.TryGetValue(pid, out var cached)) return cached;
-            if (NameCache.Count > 500) NameCache.Clear(); // Prozess-IDs werden wiederverwendet
-            var result = DescribeProcess(pid);
-            NameCache[pid] = result;
-            return result;
-        }
+        if (control.GetProcessId(out var pid) < 0 || pid == 0) return ("pid0", "Unbekannte App");
+        if (NameCache.TryGetValue(pid, out var cached)) return cached;
+        if (NameCache.Count > 500) NameCache.Clear(); // Prozess-IDs werden wiederverwendet
+        var result = DescribeProcess(pid);
+        NameCache[pid] = result;
+        return result;
     }
 
     private static (string Key, string Name) DescribeProcess(uint pid)
