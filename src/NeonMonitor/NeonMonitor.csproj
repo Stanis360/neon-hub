@@ -17,7 +17,9 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>NeonMonitor</RootNamespace>
     <AssemblyName>NeonMonitor</AssemblyName>
-    <Version>1.8.1</Version>
+    <Version>1.8.2</Version>
+    <!-- Mixer: Lautstärkeregler der Apps über rohe COM-Zeiger (Services/Audio/AudioMixer.cs) -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Sensorzugriff (PawnIO-Treiber, MSRs) braucht Adminrechte → siehe app.manifest -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- Programmsymbol (Taskleiste, Desktop-Verknüpfung) -->

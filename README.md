@@ -6,7 +6,7 @@ später FPS (per ETW, ohne Injection), Overlay, Aufzeichnung als CSV und Sitzung
 Gebaut mit **C# / .NET 10 / WPF**. Sensoren über **LibreHardwareMonitor**, ergänzt durch
 Windows-Leistungsindikatoren als Fallback.
 
-> Stand: **Version 1.8.1** – Lautstärke-Mixer (PC und Handy), 1.8.1 zeigt Apps zuverlässiger an; 14 Designs und 9 animierte Hintergründe; Live-Anzeige, FPS/Frametimes, Overlay, Aufzeichnung, Sitzungsvergleich, Kühlung mit
+> Stand: **Version 1.8.2** – Lautstärke-Mixer (PC und Handy), 1.8.2 findet die Regler der Apps auch auf PCs, wo vorher nur „Gesamt“ kam; 14 Designs und 9 animierte Hintergründe; Live-Anzeige, FPS/Frametimes, Overlay, Aufzeichnung, Sitzungsvergleich, Kühlung mit
 > Lüftersteuerung, Engpass-Analyse, Latenz, Ruckler-Analyse, Ping/Paketverlust, Handy-Ansicht, Bericht als Bild,
 > Langzeitverlauf, Infobereich, Autostart, automatische Updates.
 

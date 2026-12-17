@@ -37,7 +37,31 @@ public static class AudioMixer
     public static string Diagnostics { get; private set; } = "";
 
     /// <summary>Alle Regler: zuerst die Gesamtlautstärke, dann die Apps (alphabetisch), zuletzt die Systemklänge.</summary>
-    public static List<AudioChannel> GetChannels()
+    public static List<AudioChannel> GetChannels() => OperatingSystem.IsWindows() ? OnAudioThread(ReadChannels) ?? new() : new();
+
+    /// <summary>Lautstärke (0–100) und/oder Stumm für einen Regler setzen. false, wenn es den Regler nicht (mehr) gibt.</summary>
+    public static bool Set(string id, int? volume, bool? mute) =>
+        OperatingSystem.IsWindows() && OnAudioThread(() => SetCore(id, volume, mute));
+
+    /// <summary>
+    /// Führt die Core-Audio-Aufrufe auf einem eigenen STA-Thread aus – so wie der Windows-Lautstärkemixer.
+    /// Auf Threads aus dem Threadpool (MTA) lieferten die Sitzungen bei manchen PCs keinen Lautstärkeregler.
+    /// </summary>
+    private static T? OnAudioThread<T>(Func<T> work)
+    {
+        T? result = default;
+        var thread = new Thread(() =>
+        {
+            try { result = work(); }
+            catch (Exception ex) { Log.Warn($"Mixer: {Describe(ex)}"); }
+        }) { IsBackground = true, Name = "NeonMonitor Audio" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        return result;
+    }
+
+    private static List<AudioChannel> ReadChannels()
     {
         var result = new List<AudioChannel>();
         if (!OperatingSystem.IsWindows()) return result;
@@ -85,8 +109,7 @@ public static class AudioMixer
         return result;
     }
 
-    /// <summary>Lautstärke (0–100) und/oder Stumm für einen Regler setzen. false, wenn es den Regler nicht (mehr) gibt.</summary>
-    public static bool Set(string id, int? volume, bool? mute)
+    private static bool SetCore(string id, int? volume, bool? mute)
     {
         if (!OperatingSystem.IsWindows()) return false;
         var level = volume is { } v ? Math.Clamp(v, 0, 100) / 100f : (float?)null;
@@ -192,7 +215,7 @@ public static class AudioMixer
     /// (App-Schlüssel, Anzeigename, Lautstärke-Schnittstelle). Abgelaufene Sitzungen werden übersprungen,
     /// Fehler bei einem Gerät oder einer Sitzung in <paramref name="stats"/> vermerkt – die übrigen laufen weiter.
     /// </summary>
-    private static void ForEachSession(IMMDeviceEnumerator enumerator, Stats stats, Func<string, string, ISimpleAudioVolume, bool> action)
+    private static void ForEachSession(IMMDeviceEnumerator enumerator, Stats stats, Func<string, string, SessionVolume, bool> action)
     {
         var hr = enumerator.EnumAudioEndpoints(ERender, DeviceStateActive, out var devices);
         if (hr != 0 || devices is null) { stats.Skip($"EnumAudioEndpoints 0x{hr:X8}"); return; }
@@ -213,7 +236,7 @@ public static class AudioMixer
     }
 
     /// <summary>Alle Sitzungen eines Geräts. true = <paramref name="action"/> wollte abbrechen.</summary>
-    private static bool DeviceSessions(IMMDeviceCollection devices, uint index, Stats stats, Func<string, string, ISimpleAudioVolume, bool> action)
+    private static bool DeviceSessions(IMMDeviceCollection devices, uint index, Stats stats, Func<string, string, SessionVolume, bool> action)
     {
         var hr = devices.Item(index, out var device);
         if (hr != 0 || device is null) { stats.Skip($"Gerät {index + 1}: Item 0x{hr:X8}"); return false; }
@@ -246,7 +269,7 @@ public static class AudioMixer
     }
 
     /// <summary>Eine Sitzung: Zustand prüfen, App bestimmen, Lautstärke an <paramref name="action"/> geben.</summary>
-    private static bool Session(IAudioSessionEnumerator sessions, int index, Stats stats, Func<string, string, ISimpleAudioVolume, bool> action)
+    private static bool Session(IAudioSessionEnumerator sessions, int index, Stats stats, Func<string, string, SessionVolume, bool> action)
     {
         var hr = sessions.GetSession(index, out var s);
         if (hr != 0 || s is null) { stats.Skip($"GetSession 0x{hr:X8}"); return false; }
@@ -255,11 +278,32 @@ public static class AudioMixer
             stats.Sessions++;
             if (s is not IAudioSessionControl2 control) { stats.Skip("Sitzung ohne IAudioSessionControl2"); return false; }
             if (control.GetState(out var state) == 0 && state == 2) { stats.Expired++; return false; } // AudioSessionStateExpired
-            if (s is not ISimpleAudioVolume volume) { stats.Skip("Sitzung ohne ISimpleAudioVolume"); return false; }
-            var (key, name) = Identify(control);
-            return action(key, name, volume);
+            // Lautstärkeregler direkt per QueryInterface holen (der .NET-Cast scheiterte auf manchen PCs)
+            var volume = QueryVolume(s, out var qi);
+            if (volume == IntPtr.Zero) { stats.Skip($"Sitzung ohne Lautstärkeregler 0x{qi:X8}"); return false; }
+            try
+            {
+                var (key, name) = Identify(control);
+                return action(key, name, new SessionVolume(volume));
+            }
+            finally { Marshal.Release(volume); }
         }
         finally { Release(s); }
+    }
+
+    private static readonly Guid IidSimpleAudioVolume = new("87CE5498-68D6-44E5-9215-6F7E2F5AFB75");
+
+    /// <summary>ISimpleAudioVolume der Sitzung (muss mit <see cref="Marshal.Release"/> freigegeben werden) oder 0.</summary>
+    private static IntPtr QueryVolume(object session, out int hr)
+    {
+        var unknown = Marshal.GetIUnknownForObject(session);
+        try
+        {
+            var iid = IidSimpleAudioVolume;
+            hr = Marshal.QueryInterface(unknown, in iid, out var volume);
+            return hr == 0 ? volume : IntPtr.Zero;
+        }
+        finally { Marshal.Release(unknown); }
     }
 
     /// <summary>App-Schlüssel (Exe-Name klein) und lesbarer Name, z. B. „discord“ → „Discord“.</summary>
@@ -373,12 +417,41 @@ public static class AudioMixer
         [PreserveSig] int IsSystemSoundsSession(); // S_OK (0) = Systemklänge
     }
 
-    [ComImport, Guid("87CE5498-68D6-44E5-9215-6F7E2F5AFB75"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface ISimpleAudioVolume
+    /// <summary>
+    /// ISimpleAudioVolume (audioclient.h) über den rohen Zeiger, ohne .NET-COM-Wrapper.
+    /// Reihenfolge in der vtable: QueryInterface, AddRef, Release, SetMasterVolume, GetMasterVolume, SetMute, GetMute.
+    /// </summary>
+    private readonly unsafe struct SessionVolume
     {
-        [PreserveSig] int SetMasterVolume(float level, ref Guid context);
-        [PreserveSig] int GetMasterVolume(out float level);
-        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid context);
-        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+        private readonly IntPtr _p;
+        public SessionVolume(IntPtr p) => _p = p;
+
+        private void* Slot(int i) => (*(void***)_p)[i];
+
+        public int SetMasterVolume(float level, ref Guid context)
+        {
+            fixed (Guid* c = &context) return ((delegate* unmanaged<IntPtr, float, Guid*, int>)Slot(3))(_p, level, c);
+        }
+
+        public int GetMasterVolume(out float level)
+        {
+            float l;
+            var hr = ((delegate* unmanaged<IntPtr, float*, int>)Slot(4))(_p, &l);
+            level = l;
+            return hr;
+        }
+
+        public int SetMute(bool mute, ref Guid context)
+        {
+            fixed (Guid* c = &context) return ((delegate* unmanaged<IntPtr, int, Guid*, int>)Slot(5))(_p, mute ? 1 : 0, c);
+        }
+
+        public int GetMute(out bool mute)
+        {
+            int m;
+            var hr = ((delegate* unmanaged<IntPtr, int*, int>)Slot(6))(_p, &m);
+            mute = m != 0;
+            return hr;
+        }
     }
 }
